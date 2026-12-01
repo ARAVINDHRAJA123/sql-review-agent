@@ -117,3 +117,33 @@ sql-review-agent/
 ## Stack
 
 Python · BigQuery · Claude API · Gemini API · LangGraph · FastMCP · Flask · pytest
+---
+
+## CI / PR Static Reviewer (Offline, Zero Credentials)
+
+Scan `.sql` files or directories in GitHub Actions without BigQuery credentials or LLM API keys:
+
+```bash
+python ci_review.py queries/ --fail-on high --read-only --format markdown
+python ci_review.py queries/ --fail-on critical --format json
+```
+
+## Multi-IDE Setup (`AGENTS.md`, `SKILL.md`, MCP & `PreToolUse` Hook)
+
+- **Universal instructions & skill:** `AGENTS.md` + `.github/skills/sql-review/SKILL.md` (`agentskills.io`-compliant).
+- **Deterministic `PreToolUse` SQL Guard Hook (`hooks/sql_guard_hook.py`):** Auto-detects VS Code Copilot (`.github/hooks/sql-guard.json`), Copilot CLI, Claude Code, and Cursor payloads. Blocks non-read-only BigQuery DDL/DML and critical anti-patterns (`CROSS JOIN`, implicit cartesian joins) before `bq query` runs, while allowing `--dry_run` checks.
+- **MCP config (VS Code `.vscode/mcp.json` / Claude `.mcp.json` / Cursor `.cursor/mcp.json`):**
+  ```json
+  {
+    "mcpServers": {
+      "sql-review": {
+        "command": "/path/to/venv/bin/python",
+        "args": ["/path/to/sql-review-agent/mcp_server.py"]
+      }
+    }
+  }
+  ```
+
+## License
+
+[MIT](LICENSE)
