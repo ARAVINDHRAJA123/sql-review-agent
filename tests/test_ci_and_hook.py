@@ -104,6 +104,26 @@ def test_sql_guard_hook_cli_across_copilot_claude_and_cursor() -> None:
     assert json.loads(p_deny.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert "non-read-only" in p_deny.stderr
 
+    # GitHub Copilot CLI (no transcript_path) ignores stdout on exit 2, so it gets exit 0 + top-level reason
+    p_copilot = subprocess.run(
+        [sys.executable, str(HOOK_SCRIPT)],
+        input=json.dumps(
+            {
+                "hook_event_name": "PreToolUse",
+                "timestamp": "2026-12-02T09:10:58.577Z",
+                "tool_name": "Bash",
+                "tool_input": {"command": "bq query 'DROP TABLE x'"},
+            }
+        ),
+        text=True,
+        capture_output=True,
+        cwd=str(REPO_ROOT),
+    )
+    assert p_copilot.returncode == 0
+    c_json = json.loads(p_copilot.stdout)
+    assert c_json["permissionDecision"] == "deny"
+    assert "non-read-only" in c_json["permissionDecisionReason"]
+
     # Cursor allow must return {"permission": "allow"}
     p_cur_allow = subprocess.run(
         [sys.executable, str(HOOK_SCRIPT)],
