@@ -32,7 +32,8 @@ FORBIDDEN_SQL_RE = re.compile(
     re.IGNORECASE,
 )
 STARTS_READONLY_RE = re.compile(r"^\s*(with|select)\b", re.IGNORECASE | re.DOTALL)
-SHELL_SPLIT_RE = re.compile(r"(?:&&|\|\||;|\r?\n)")
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+MAX_NESTING = 3
 CURSOR_PRE_EVENTS = {"beforeshellexecution", "beforereadfile", "beforetabfileread"}
 
 
@@ -141,14 +142,89 @@ def _query_sql(args: List[str]) -> Optional[str]:
     return " ".join(parts).strip() or None
 
 
-def evaluate_command(cmd: str, fail_severity: str = "critical") -> Tuple[bool, Optional[str]]:
+def split_commands(cmd: str) -> List[str]:
+    """Split a shell line into command segments.
+
+    `&&`, `||`, `;`, `&`, newlines and parentheses split only outside quotes, so SQL such as
+    `COUNT(*)` stays intact. `$(` and backticks split everywhere, because they run commands even
+    inside double quotes. Pipes are kept so `... | bq query` is still seen as SQL from stdin.
+    """
+    segments: List[str] = []
+    buf: List[str] = []
+    quote: Optional[str] = None
+    i = 0
+
+    def flush() -> None:
+        if "".join(buf).strip():
+            segments.append("".join(buf).strip())
+        buf.clear()
+
+    while i < len(cmd):
+        c, two = cmd[i], cmd[i : i + 2]
+        if quote != "'" and (two == "$(" or c == "`"):
+            flush()
+            quote = None
+            i += 2 if two == "$(" else 1
+            continue
+        if quote:
+            buf.append(c)
+            if c == "\\" and quote == '"' and i + 1 < len(cmd):
+                buf.append(cmd[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+        elif two in ("&&", "||", "|&"):
+            flush()
+            i += 2
+            continue
+        elif c in ";&\n()":
+            flush()
+            i += 1
+            continue
+        buf.append(c)
+        i += 1
+    flush()
+    return segments
+
+
+def _nested_scripts(tokens: List[str]) -> List[str]:
+    """Command strings run by `bash -c '...'`, `sh -lc "..."` or `eval ...` inside a segment."""
+    nested: List[str] = []
+    for idx, tok in enumerate(tokens):
+        name = tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if name == "eval":
+            nested.append(" ".join(tokens[idx + 1 :]))
+        elif name in SHELLS:
+            for j in range(idx + 1, len(tokens)):
+                t = tokens[j]
+                if t.startswith("-") and not t.startswith("--") and "c" in t[1:]:
+                    if j + 1 < len(tokens):
+                        nested.append(tokens[j + 1])
+                    break
+                if not t.startswith("-"):
+                    break
+    return nested
+
+
+def evaluate_command(cmd: str, fail_severity: str = "critical", _depth: int = 0) -> Tuple[bool, Optional[str]]:
     threshold = SEVERITY_RANK.get(fail_severity.lower(), SEVERITY_RANK["critical"])
-    for segment in (s.strip() for s in SHELL_SPLIT_RE.split(cmd) if s.strip()):
+    for segment in split_commands(cmd):
         if not re.search(r"\bbq(?:\.cmd|\.exe)?\b", segment, re.I):
             continue
         tokens = _tokens(segment)
         if not tokens:
             return False, "SQL Guard: could not parse `bq` command (unbalanced quotes); failing closed."
+        for script in _nested_scripts(tokens):
+            if _depth >= MAX_NESTING:
+                return False, "SQL Guard: too many nested shells around `bq`; failing closed."
+            allowed, reason = evaluate_command(script, fail_severity, _depth + 1)
+            if not allowed:
+                return allowed, reason
         for sub, args in _bq_invocations(tokens):
             if sub not in BQ_READ_ONLY_SUBCOMMANDS:
                 return False, f"SQL Guard: `bq {sub}` modifies BigQuery resources and is blocked (read-only wall)."

@@ -76,6 +76,14 @@ def test_sql_guard_hook_blocks_known_bypasses() -> None:
         "bq query 'SELECT 1; DROP TABLE x'",
         "bq rm -f -t ds.t",
         "bq mk ds",
+        "bash -c \"bq query 'DROP TABLE ds.t'\"",
+        "sh -lc \"bq query 'DROP TABLE ds.t'\"",
+        "eval \"bq query 'DROP TABLE ds.t'\"",
+        "x=$(bq query 'DROP TABLE ds.t')",
+        "echo \"$(bq query 'DROP TABLE ds.t')\"",
+        "echo `bq rm -f ds.t`",
+        "bq query 'DROP TABLE ds.t' &",
+        "(bq query 'DROP TABLE ds.t')",
     ):
         allowed, _ = sql_guard_hook.evaluate_command(cmd)
         assert allowed is False, cmd
@@ -86,6 +94,10 @@ def test_sql_guard_hook_blocks_known_bypasses() -> None:
         "bq query --dry_run 'DROP TABLE ds.t'",
         "bq ls ds",
         "git commit -m 'bq rm stuff'",
+        "bq query 'SELECT COUNT(*) FROM ds.t WHERE dt = CURRENT_DATE()'",
+        "bq query 'SELECT a FROM ds.t WHERE x IN (SELECT y FROM ds.u WHERE dt = CURRENT_DATE())'",
+        "bq query \"SELECT COUNT(*) AS n FROM ds.t WHERE s = 'a;b'\"",
+        "bash -c \"bq query 'SELECT 1 FROM ds.t WHERE dt = CURRENT_DATE()'\"",
     ):
         allowed, reason = sql_guard_hook.evaluate_command(cmd)
         assert allowed is True, f"{cmd}: {reason}"
