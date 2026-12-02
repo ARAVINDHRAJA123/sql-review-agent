@@ -40,6 +40,14 @@ def test_ci_review_read_only_flag_catches_ddl_dml(tmp_path: Path) -> None:
     assert ci_review.main([str(ddl), "--read-only", "--fail-on", "critical", "--format", "json"]) == 1
 
 
+def test_ci_review_missing_path_or_no_sql_exits_2(tmp_path: Path) -> None:
+    assert ci_review.main([str(tmp_path / "typo")]) == 2
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert ci_review.main([str(empty)]) == 2
+    assert ci_review.main([str(empty), "--allow-empty"]) == 0
+
+
 def test_sql_guard_hook_blocks_dml_and_cross_join_allows_safe_and_dry_run() -> None:
     allowed, _ = sql_guard_hook.evaluate_command("bq query 'SELECT id FROM proj.ds.tbl WHERE dt = CURRENT_DATE()'")
     assert allowed is True

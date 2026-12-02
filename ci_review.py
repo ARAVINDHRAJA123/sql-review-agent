@@ -90,7 +90,16 @@ def main(argv: List[str] | None = None) -> int:
     )
     parser.add_argument("--read-only", action="store_true", help="Flag non-SELECT/WITH DDL/DML as critical")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown", help="Output format")
+    parser.add_argument("--allow-empty", action="store_true", help="Exit 0 instead of 2 when no .sql files are found")
     args = parser.parse_args(argv)
+
+    missing = [p for p in args.paths if not Path(p).exists()]
+    if missing:
+        print(f"Error: path not found: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    if not collect_sql_files(args.paths) and not args.allow_empty:
+        print("Error: no .sql files found in the given paths (pass --allow-empty to accept this)", file=sys.stderr)
+        return 2
 
     results = review_files(args.paths, enforce_read_only=args.read_only)
     if args.format == "json":

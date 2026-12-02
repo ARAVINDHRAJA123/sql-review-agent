@@ -126,6 +126,7 @@ Scan `.sql` files or directories in GitHub Actions without BigQuery credentials 
 ```bash
 python ci_review.py queries/ --fail-on high --read-only --format markdown
 python ci_review.py queries/ --fail-on critical --format json
+# exits 2 if a path is missing or no .sql files are found (use --allow-empty to accept that)
 ```
 
 ## Multi-IDE Setup (`AGENTS.md`, `SKILL.md`, MCP & `PreToolUse` Hook)
