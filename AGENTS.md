@@ -11,7 +11,7 @@ This repository provides a BigQuery SQL static analyzer, cost estimator (`dry_ru
 - **MCP Server:** `python mcp_server.py` (exposes `quick_check` and `review_sql`).
 - **CI / PR Static Reviewer:** `python ci_review.py <paths...> --fail-on high --format markdown` (exits `2` if a path is missing or no `.sql` files are found, unless `--allow-empty`).
 - **Universal PreToolUse Hook:** `python3 hooks/sql_guard_hook.py` (auto-detects VS Code Copilot, Copilot CLI, Claude Code, and Cursor payloads).
-- **Skill Playbook:** `.github/skills/sql-review/SKILL.md`.
+- **Skill Playbook:** `.github/skills/sql-review/SKILL.md`, mirrored to `.claude/skills/` (Claude Code) and `.agents/skills/` (Codex). Keep the three copies identical.
 
 ## Verification
 ```bash

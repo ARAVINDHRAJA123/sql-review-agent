@@ -7,4 +7,5 @@ service_account.json
 CLAUDE.md
 venv/
 .DS_Store
-.claude/
+.claude/*
+!.claude/skills/
