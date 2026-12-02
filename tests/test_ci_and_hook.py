@@ -40,6 +40,14 @@ def test_ci_review_read_only_flag_catches_ddl_dml(tmp_path: Path) -> None:
     assert ci_review.main([str(ddl), "--read-only", "--fail-on", "critical", "--format", "json"]) == 1
 
 
+def test_ci_review_missing_path_or_no_sql_exits_2(tmp_path: Path) -> None:
+    assert ci_review.main([str(tmp_path / "typo")]) == 2
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert ci_review.main([str(empty)]) == 2
+    assert ci_review.main([str(empty), "--allow-empty"]) == 0
+
+
 def test_sql_guard_hook_blocks_dml_and_cross_join_allows_safe_and_dry_run() -> None:
     allowed, _ = sql_guard_hook.evaluate_command("bq query 'SELECT id FROM proj.ds.tbl WHERE dt = CURRENT_DATE()'")
     assert allowed is True
@@ -54,6 +62,33 @@ def test_sql_guard_hook_blocks_dml_and_cross_join_allows_safe_and_dry_run() -> N
     blocked_cj, reason_cj = sql_guard_hook.evaluate_command("bq query 'SELECT * FROM a CROSS JOIN b'")
     assert blocked_cj is False
     assert "CROSS_JOIN" in (reason_cj or "")
+
+
+def test_sql_guard_hook_blocks_known_bypasses() -> None:
+    for cmd in (
+        "bq --location=US query 'DROP TABLE ds.t'",
+        "bq --location US query 'DROP TABLE ds.t'",
+        "bq query 'DROP TABLE ds.t' # --dry_run",
+        "bq query --dry_run=false 'DELETE FROM ds.t WHERE true'",
+        "echo 'DROP TABLE ds.t' | bq query",
+        "bq query < drop.sql",
+        "bq query --destination_table ds.t --replace 'SELECT 1'",
+        "bq query 'SELECT 1; DROP TABLE x'",
+        "bq rm -f -t ds.t",
+        "bq mk ds",
+    ):
+        allowed, _ = sql_guard_hook.evaluate_command(cmd)
+        assert allowed is False, cmd
+
+    for cmd in (
+        "bq query --use_legacy_sql=false 'SELECT id FROM ds.t WHERE status = \"delete\"'",
+        "bq query --parameter id:INT64:5 'SELECT id FROM ds.t WHERE id = @id'",
+        "bq query --dry_run 'DROP TABLE ds.t'",
+        "bq ls ds",
+        "git commit -m 'bq rm stuff'",
+    ):
+        allowed, reason = sql_guard_hook.evaluate_command(cmd)
+        assert allowed is True, f"{cmd}: {reason}"
 
 
 def test_sql_guard_hook_cli_across_copilot_claude_and_cursor() -> None:

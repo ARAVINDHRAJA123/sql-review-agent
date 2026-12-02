@@ -10,24 +10,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+from hooks.sql_guard_hook import is_read_only_sql
 from tools.sql_tools import analyze
 
 SEVERITY_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
-FORBIDDEN_SQL_RE = re.compile(
-    r"\b(insert|update|delete|merge|drop|create|alter|truncate|grant|revoke|call)\b",
-    re.IGNORECASE,
-)
-STARTS_READONLY_RE = re.compile(r"^\s*(with|select)\b", re.IGNORECASE | re.DOTALL)
-
-
-def is_read_only_sql(sql: str) -> bool:
-    stripped = sql.strip().rstrip(";")
-    return bool(STARTS_READONLY_RE.match(stripped)) and not FORBIDDEN_SQL_RE.search(stripped)
 
 
 def collect_sql_files(paths: List[str]) -> List[Path]:
@@ -100,7 +90,16 @@ def main(argv: List[str] | None = None) -> int:
     )
     parser.add_argument("--read-only", action="store_true", help="Flag non-SELECT/WITH DDL/DML as critical")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown", help="Output format")
+    parser.add_argument("--allow-empty", action="store_true", help="Exit 0 instead of 2 when no .sql files are found")
     args = parser.parse_args(argv)
+
+    missing = [p for p in args.paths if not Path(p).exists()]
+    if missing:
+        print(f"Error: path not found: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    if not collect_sql_files(args.paths) and not args.allow_empty:
+        print("Error: no .sql files found in the given paths (pass --allow-empty to accept this)", file=sys.stderr)
+        return 2
 
     results = review_files(args.paths, enforce_read_only=args.read_only)
     if args.format == "json":

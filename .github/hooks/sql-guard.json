@@ -1,11 +1,12 @@
 {
+  "version": 1,
   "hooks": {
     "PreToolUse": [
       {
         "type": "command",
-        "command": "python3 hooks/sql_guard_hook.py",
-        "windows": "python hooks\\sql_guard_hook.py",
-        "timeout": 10
+        "bash": "python3 hooks/sql_guard_hook.py",
+        "powershell": "python hooks\\sql_guard_hook.py",
+        "timeoutSec": 10
       }
     ]
   }

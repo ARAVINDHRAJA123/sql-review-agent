@@ -2,7 +2,7 @@ anthropic
 google-genai
 google-cloud-bigquery
 flask>=3.0.0
-mcp
+mcp>=1.0,<3
 pytest>=8.0.0
 langgraph>=0.2
 langchain-core>=0.3
