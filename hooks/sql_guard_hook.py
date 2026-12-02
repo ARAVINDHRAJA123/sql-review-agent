@@ -6,7 +6,8 @@ Intercepts shell invocations of `bq query ...` (excluding `--dry_run`) and enfor
 2. Static anti-pattern gate: runs `tools.sql_tools.analyze()` and blocks queries at or above
    `SQL_GUARD_FAIL_SEVERITY` (default: `critical`, e.g. CROSS_JOIN / IMPLICIT_CROSS_JOIN).
 
-Fails closed (exit 2 + harness-native JSON deny + stderr reason) on violations.
+Fails closed on violations: harness-native JSON deny + stderr reason + exit 2. GitHub Copilot CLI
+only shows the reason from exit-0 JSON, so for it the deny exits 0.
 """
 
 from __future__ import annotations
@@ -172,6 +173,22 @@ def evaluate_command(cmd: str, fail_severity: str = "critical") -> Tuple[bool, O
     return True, None
 
 
+def is_copilot_cli_payload(payload: Dict[str, Any]) -> bool:
+    """GitHub Copilot CLI sends Claude-shaped payloads but, unlike Claude Code, no `transcript_path`.
+
+    Copilot CLI drops stdout on exit 2 and shows only "hook exited with code 2", so for it a deny is
+    exit 0 plus the top-level `permissionDecision` JSON, which it shows with the reason. Misdetection
+    in either direction still blocks: Claude Code honours the same JSON on exit 0, Copilot denies on exit 2.
+    """
+    if "transcript_path" in payload or "transcriptPath" in payload:
+        return False
+    return "timestamp" in payload or "toolName" in payload or "toolArgs" in payload
+
+
+def _deny_exit_code(payload: Dict[str, Any], is_cursor: bool) -> int:
+    return 0 if not is_cursor and is_copilot_cli_payload(payload) else 2
+
+
 def _allow_response(is_cursor: bool) -> Dict[str, Any]:
     return {"permission": "allow"} if is_cursor else {}
 
@@ -219,7 +236,7 @@ def main() -> int:
         final_reason = reason or "SQL Guard: blocked unsafe query."
         print(json.dumps(_deny_response(event_name, final_reason, is_cursor=cursor_mode)))
         print(final_reason, file=sys.stderr)
-        return 2
+        return _deny_exit_code(payload, cursor_mode)
 
     print(json.dumps(_allow_response(cursor_mode)))
     return 0
