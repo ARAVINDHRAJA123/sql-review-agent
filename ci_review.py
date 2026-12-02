@@ -10,24 +10,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+from hooks.sql_guard_hook import is_read_only_sql
 from tools.sql_tools import analyze
 
 SEVERITY_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
-FORBIDDEN_SQL_RE = re.compile(
-    r"\b(insert|update|delete|merge|drop|create|alter|truncate|grant|revoke|call)\b",
-    re.IGNORECASE,
-)
-STARTS_READONLY_RE = re.compile(r"^\s*(with|select)\b", re.IGNORECASE | re.DOTALL)
-
-
-def is_read_only_sql(sql: str) -> bool:
-    stripped = sql.strip().rstrip(";")
-    return bool(STARTS_READONLY_RE.match(stripped)) and not FORBIDDEN_SQL_RE.search(stripped)
 
 
 def collect_sql_files(paths: List[str]) -> List[Path]:

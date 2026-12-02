@@ -17,7 +17,7 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -60,50 +60,115 @@ def _extract_command(payload: Dict[str, Any]) -> str:
     return val if isinstance(val, str) else ""
 
 
-def _extract_bq_query_sql(segment: str) -> Tuple[Optional[str], bool]:
-    """If segment invokes `bq query`, return (sql_text_or_None, is_dry_run)."""
-    if not re.search(r"(?:^|\s)bq\s+query\b", segment):
-        return None, False
-    is_dry = bool(re.search(r"--dry[_-]run\b", segment, re.I))
+BQ_SUBCOMMANDS = {
+    "query", "ls", "show", "head", "wait", "version", "help", "init", "shell", "info", "get-iam-policy",
+    "rm", "mk", "load", "cp", "update", "insert", "partition", "truncate", "undelete", "cancel", "extract",
+    "mkdef", "set-iam-policy", "add-iam-policy-binding", "remove-iam-policy-binding",
+}
+BQ_READ_ONLY_SUBCOMMANDS = {"query", "ls", "show", "head", "wait", "version", "help", "info", "get-iam-policy", "mkdef"}
+QUERY_WRITE_FLAGS = (
+    "--destination_table", "--replace", "--append_table", "--destination_schema",
+    "--schema_update_option", "--destination_kms_key", "--flagfile",
+)
+SQL_START_RE = re.compile(
+    r"^\s*(?:\(|select|with|insert|update|delete|merge|drop|create|alter|truncate|grant|revoke|call|declare"
+    r"|begin|export|load|set|execute|assert)\b",
+    re.IGNORECASE,
+)
+_SQL_LITERALS_AND_COMMENTS_RE = re.compile(
+    r"'''[\s\S]*?'''|\"\"\"[\s\S]*?\"\"\"|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|--[^\n]*|#[^\n]*|/\*[\s\S]*?\*/"
+)
+
+
+def _tokens(segment: str) -> List[str]:
     try:
-        tokens = shlex.split(segment)
+        lex = shlex.shlex(segment, posix=True)
+        lex.whitespace_split = True
+        lex.commenters = ""
+        raw = list(lex)
     except ValueError:
-        return segment, is_dry
+        return []
+    out: List[str] = []
+    for tok in raw:
+        if tok.startswith("#"):
+            break
+        out.append(tok)
+    return out
 
-    try:
-        q_idx = tokens.index("query")
-    except ValueError:
-        return None, is_dry
 
-    positional = []
-    skip_next = False
-    for tok in tokens[q_idx + 1 :]:
-        if skip_next:
-            skip_next = False
+def _is_dry_run(tokens: List[str]) -> bool:
+    return any(t.lower() in ("--dry_run", "--dry_run=true", "--dry-run", "--dry-run=true") for t in tokens)
+
+
+def _bq_invocations(tokens: List[str]) -> List[Tuple[str, List[str]]]:
+    """Return (subcommand, args after subcommand) for every `bq` call in the token list."""
+    calls: List[Tuple[str, List[str]]] = []
+    for idx, tok in enumerate(tokens):
+        if tok.replace("\\", "/").rsplit("/", 1)[-1].lower() not in ("bq", "bq.cmd", "bq.exe"):
             continue
-        if tok.startswith("-"):
-            if "=" not in tok and tok in ("--project_id", "--location", "--format", "--max_rows", "--parameter"):
-                skip_next = True
-            continue
-        positional.append(tok)
+        maybe_value = False
+        for j in range(idx + 1, len(tokens)):
+            t = tokens[j]
+            if t in ("|", "||", "&&", ";"):
+                break
+            if t.startswith("-"):
+                maybe_value = "=" not in t
+                continue
+            low = t.lower()
+            if maybe_value and low not in BQ_SUBCOMMANDS:
+                maybe_value = False
+                continue
+            end = next((k for k in range(j + 1, len(tokens)) if tokens[k] == "|"), len(tokens))
+            calls.append((low, tokens[j + 1 : end]))
+            break
+    return calls
 
-    sql = " ".join(positional).strip() if positional else None
-    return sql, is_dry
+
+def strip_sql_literals_and_comments(sql: str) -> str:
+    return _SQL_LITERALS_AND_COMMENTS_RE.sub(" ", sql)
+
+
+def is_read_only_sql(sql: str) -> bool:
+    stripped = sql.strip().rstrip(";")
+    return bool(STARTS_READONLY_RE.match(stripped)) and not FORBIDDEN_SQL_RE.search(
+        strip_sql_literals_and_comments(stripped)
+    )
+
+
+def _query_sql(args: List[str]) -> Optional[str]:
+    parts = [a for a in args if not a.startswith("-") and (SQL_START_RE.match(a) or any(c.isspace() for c in a))]
+    return " ".join(parts).strip() or None
 
 
 def evaluate_command(cmd: str, fail_severity: str = "critical") -> Tuple[bool, Optional[str]]:
     threshold = SEVERITY_RANK.get(fail_severity.lower(), SEVERITY_RANK["critical"])
     for segment in (s.strip() for s in SHELL_SPLIT_RE.split(cmd) if s.strip()):
-        sql, is_dry = _extract_bq_query_sql(segment)
-        if not sql or is_dry:
+        if not re.search(r"\bbq(?:\.cmd|\.exe)?\b", segment, re.I):
             continue
-        stripped = sql.strip().rstrip(";")
-        if not STARTS_READONLY_RE.match(stripped) or FORBIDDEN_SQL_RE.search(stripped):
-            return False, "SQL Guard: non-read-only BigQuery DDL/DML statement blocked. Run SELECT/WITH or use --dry_run."
-        result = analyze(stripped)
-        if SEVERITY_RANK.get(result.severity, 0) >= threshold:
-            codes = ", ".join(iss.code for iss in result.issues)
-            return False, f"SQL Guard: blocked {result.severity.upper()} BigQuery anti-pattern ({codes}). Rewrite or use --dry_run."
+        tokens = _tokens(segment)
+        if not tokens:
+            return False, "SQL Guard: could not parse `bq` command (unbalanced quotes); failing closed."
+        for sub, args in _bq_invocations(tokens):
+            if sub not in BQ_READ_ONLY_SUBCOMMANDS:
+                return False, f"SQL Guard: `bq {sub}` modifies BigQuery resources and is blocked (read-only wall)."
+            if sub != "query":
+                continue
+            dry = _is_dry_run(args) or _is_dry_run(tokens)
+            if not dry and any(a.split("=", 1)[0].lower() in QUERY_WRITE_FLAGS for a in args):
+                return False, "SQL Guard: `bq query` writing to a destination table (or using --flagfile) is blocked."
+            sql = _query_sql(args)
+            if sql is None:
+                if dry:
+                    continue
+                return False, "SQL Guard: `bq query` SQL from stdin or a file cannot be verified; pass the SQL inline."
+            if dry:
+                continue
+            if not is_read_only_sql(sql):
+                return False, "SQL Guard: non-read-only BigQuery DDL/DML statement blocked. Run SELECT/WITH or use --dry_run."
+            result = analyze(sql.strip().rstrip(";"))
+            if SEVERITY_RANK.get(result.severity, 0) >= threshold:
+                codes = ", ".join(iss.code for iss in result.issues)
+                return False, f"SQL Guard: blocked {result.severity.upper()} BigQuery anti-pattern ({codes}). Rewrite or use --dry_run."
     return True, None
 
 

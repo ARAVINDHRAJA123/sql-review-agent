@@ -14,7 +14,10 @@ Add to Claude Code:
 from __future__ import annotations
 
 import os
-from mcp.server.fastmcp import FastMCP
+try:
+    from mcp.server.mcpserver import MCPServer as FastMCP  # MCP Python SDK 2.x
+except ImportError:  # pragma: no cover - MCP SDK 1.x
+    from mcp.server.fastmcp import FastMCP
 
 from agent import review, ReviewReport
 from tools.sql_tools import analyze, extract_tables
