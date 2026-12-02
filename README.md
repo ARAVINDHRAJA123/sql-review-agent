@@ -132,7 +132,35 @@ python ci_review.py queries/ --fail-on critical --format json
 ## Multi-IDE Setup (`AGENTS.md`, `SKILL.md`, MCP & `PreToolUse` Hook)
 
 - **Universal instructions & skill:** `AGENTS.md` + `.github/skills/sql-review/SKILL.md` (`agentskills.io`-compliant; mirrored to `.claude/skills/` and `.agents/skills/` for Claude Code and Codex).
-- **Deterministic `PreToolUse` SQL Guard Hook (`hooks/sql_guard_hook.py`):** Auto-detects VS Code Copilot (`.github/hooks/sql-guard.json`), Copilot CLI, Claude Code, and Cursor payloads. Blocks non-read-only BigQuery DDL/DML and critical anti-patterns (`CROSS JOIN`, implicit cartesian joins) before `bq query` runs, while allowing `--dry_run` checks.
+- **Deterministic `PreToolUse` SQL Guard Hook (`hooks/sql_guard_hook.py`):** Auto-detects VS Code Copilot (`.github/hooks/sql-guard.json`), Copilot CLI, Claude Code, and Cursor payloads. Blocks non-read-only BigQuery DDL/DML, mutating `bq` subcommands, and critical anti-patterns (`CROSS JOIN`, implicit cartesian joins) before `bq` runs, including inside `bash -c`, `eval`, `$(…)` and backticks, while allowing `--dry_run` checks.
+- **Wiring the SQL guard hook.** The hook uses only the Python standard library, so any `python3` works. It blocks by exiting `2`; for GitHub Copilot CLI it exits `0` with a top-level `permissionDecision: "deny"` instead, because Copilot CLI ignores a hook's output on exit `2` and would not show the reason.
+  - **VS Code Copilot and Copilot CLI:** `.github/hooks/sql-guard.json` is picked up automatically. Copilot CLI only runs repository hooks in a trusted folder: approve the folder when it asks, or add it to `trustedFolders` in `~/.copilot/config.json`.
+  - **Claude Code** (`.claude/settings.json`):
+    ```json
+    {
+      "hooks": {
+        "PreToolUse": [
+          {
+            "matcher": "Bash",
+            "hooks": [
+              { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/sql_guard_hook.py\"", "timeout": 10 }
+            ]
+          }
+        ]
+      }
+    }
+    ```
+  - **Cursor** (`.cursor/hooks.json`, not yet tested in Cursor itself):
+    ```json
+    {
+      "version": 1,
+      "hooks": {
+        "beforeShellExecution": [
+          { "command": "python3 hooks/sql_guard_hook.py", "timeout": 10 }
+        ]
+      }
+    }
+    ```
 - **MCP config (VS Code `.vscode/mcp.json` / Claude `.mcp.json` / Cursor `.cursor/mcp.json`):**
   ```json
   {
